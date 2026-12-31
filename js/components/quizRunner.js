@@ -11,12 +11,17 @@ import { flag, speakButton } from './ui.js';
 const MAX_CLICK_TRIES = 3;
 
 /** SM-2 grade for an answer. */
-function gradeFor(q, o, ms) {
+export function gradeFor(q, o, ms) {
   if (o.status === 'wrong') return 0;
   if (q.mode === 'click') return (o.tries ?? 1) === 1 ? 5 : 3;
   if (o.status === 'close') return 3;
   if (q.mode === 'type') return 5;
   return ms < 5000 ? 5 : 4;
+}
+
+/** Whether an answer outcome counts as correct on the very first try. */
+export function isFirstTryCorrect(o) {
+  return o.status !== 'wrong' && (o.tries ?? 1) === 1;
 }
 
 /**
@@ -35,6 +40,7 @@ export function runQuiz(root, { title, quizKey, questions, onExit, onRestart }) 
   let queue = questions.map((_, i) => i);
   let pos = 0;
   const first = {};
+  const triesUsed = {};
   let outcome = null;
   let inFollowUp = false;
   let followOutcome = null;
@@ -73,6 +79,7 @@ export function runQuiz(root, { title, quizKey, questions, onExit, onRestart }) 
     const q = cur();
     if (!q || activeOutcome()) return;
     const b = base();
+    const firstTry = isFirstTryCorrect(o);
     store.recordAnswer(q.key, gradeFor(q, o, Date.now() - startedAt));
     if (o.status === 'wrong') {
       sfx.wrong();
@@ -80,10 +87,17 @@ export function runQuiz(root, { title, quizKey, questions, onExit, onRestart }) 
     } else {
       if (o.status === 'close') sfx.close();
       else sfx.correct();
-      streak++;
-      if (streak % 5 === 0) celebrate(0.5);
+      if (firstTry) {
+        streak++;
+        if (streak % 5 === 0) celebrate(0.5);
+      } else {
+        streak = 0;
+      }
     }
-    if (!(q.key in first)) first[q.key] = o.status !== 'wrong';
+    if (!(q.key in first)) {
+      first[q.key] = firstTry;
+      triesUsed[q.key] = o.status === 'wrong' ? null : (o.tries ?? 1);
+    }
     if (inFollowUp) {
       followOutcome = o;
     } else {
@@ -358,6 +372,7 @@ export function runQuiz(root, { title, quizKey, questions, onExit, onRestart }) 
     if (globe) (globe.destroy(), (globe = null));
     const keys = Object.keys(first);
     const right = keys.filter((k) => first[k]).length;
+    const multiTry = keys.filter((k) => !first[k] && (triesUsed[k] ?? 0) > 1).length;
     const pct = keys.length ? Math.round((right / keys.length) * 100) : 0;
     store.finishSession(quizKey, pct);
     if (pct >= 80) {
@@ -367,14 +382,20 @@ export function runQuiz(root, { title, quizKey, questions, onExit, onRestart }) 
     const missed = questions.filter((x) => first[x.key] === false || (x.followUp && first[x.followUp.key] === false));
     const missedLabels = questions.flatMap((x) => {
       const out = [];
-      if (first[x.key] === false) out.push(x.answer);
+      if (first[x.key] === false) {
+        const t = triesUsed[x.key];
+        out.push(t > 1 ? `${x.answer} (${t} tries)` : x.answer);
+      }
       if (x.followUp && first[x.followUp.key] === false) out.push(`${x.answer} → ${x.followUp.answer}`);
       return out;
     });
     mount(root, h('div', { class: 'card summary fade-in' },
       h('h2', null, pct >= 90 ? 'Geography genius! 🏆' : pct >= 70 ? 'Great job! 🌟' : pct >= 40 ? 'Nice work, keep going! 🚀' : 'Every expert started somewhere 🌱'),
       h('div', { class: 'score-ring', style: { '--p': pct } }, h('div', null, `${pct}%`)),
-      h('p', { class: 'muted' }, 'You got ', h('b', null, right), ' of ', h('b', null, keys.length), ' right on the first try. GeoQuest will bring back the ones you missed sooner, so they stick.'),
+      h('p', { class: 'muted' },
+        'You got ', h('b', null, right), ' of ', h('b', null, keys.length), ' right on the first try',
+        multiTry > 0 ? ` (plus ${multiTry} on tries 2–3)` : null,
+        '. GeoQuest will bring back the ones you missed sooner, so they stick.'),
       missedLabels.length ? [h('h3', null, 'Practice these 🎯'), h('div', { class: 'missed-list' }, missedLabels.map((m) => h('span', null, m)))] : null,
       h('div', { class: 'row center' },
         missed.length ? h('button', { id: 'practice-missed', class: 'btn coral', onclick: () => onRestart(missed.map((m) => m.key)) }, `Practice missed (${missed.length})`) : null,
